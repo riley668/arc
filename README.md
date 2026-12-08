@@ -28,6 +28,7 @@ Uninstall with `make uninstall`.
 | `magick` (ImageMagick) | `arc img` | Fedora package `ImageMagick` |
 | `ffmpeg` / `ffprobe` | `arc vid` | `ffprobe` ships with `ffmpeg` |
 | `gpg` | `arc seal` / `arc unseal` | AES256 symmetric |
+| `openssl` | `arc seal` / `arc unseal` | generates the per-operation key |
 | `zip` / `unzip` | `arc seal dir` | archive verified before source removal |
 | `exiftool` | `arc img strip` | optional until you strip |
 | `pngquant` | `arc img compress … png` | optional, better PNG ratios |
@@ -67,6 +68,7 @@ Under **convert**:
 | 4 | rename + strip | strip, then write fake author/dates |
 | 5 | zip a folder | plain .zip, no encryption |
 | 6 | shrink video | re-encode smaller |
+| 7 | shrink + rename | shrink, strip and random-rename images **and** videos into one folder (same as `arc shrink`) |
 
 `arc menu` also opens it explicitly. Bare `arc` only opens the menu when
 stdin and stdout are a terminal; otherwise it prints usage, so it stays safe
@@ -75,17 +77,54 @@ in scripts and pipes.
 ### Direct mode (for scripting and repeat use)
 
 ```
+arc shrink       <path> [--kb N] [--quality N] [--img-format f] [--out DIR]
 arc img compress <path> [target_kb] [formats...]   shrink images
 arc img strip    <path> [outdir]                   strip EXIF/GPS
 arc vid compress <path> [quality]                  re-encode smaller
 arc seal dir     <folder> [--keep]                 zip + encrypt a folder
 arc seal files   <path>   [--keep]                 encrypt files in place
-arc unseal       [folder] [--key <file>] [--to <dir>]
+arc unseal       [folder] [--key <file>] [--to <dir>] [--keep]
 arc keys         [list | rm <file>]
 arc doctor
 ```
 
 Every subcommand takes `--help`.
+
+### `arc shrink` — the one-pass command
+
+Shrinking used to be a manual chain: compress, strip metadata, rename, move
+to one folder. `arc shrink` does all four in a single call, recursively:
+
+```sh
+arc shrink ~/Pictures/2024                       # 200 KB images, quality 75 video
+arc shrink ~/Videos/trip --quality 55            # video quality knob (1-100)
+arc shrink ~/DCIM --kb 150 --img-format webp     # target size + format
+arc shrink photo.png --kb 120 --out /tmp/out     # single file, custom folder
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--kb N` | 200 | image target size in KB |
+| `--quality N` | 75 | video quality 1-100, same knob as `arc vid compress` |
+| `--img-format` | jpg | jpg / webp / png |
+| `--out DIR` | `$WS/cleaned` | the one folder everything lands in |
+| `--no-manifest` | off | skip the rename map |
+
+Behaviour worth knowing:
+
+- **Random names.** Every output is `<10 hex chars>.<ext>`, never a name
+derived from the original, and no `-compressed`/`_renamed` suffix.
+- **Traceability.** A hidden `.arc-manifest-<timestamp>.tsv` in the output
+folder records kind, new name, original path and before/after bytes, so a
+random name can always be mapped back.
+- **Never bigger.** If re-encoding would not beat the original, the original
+bytes are kept (metadata still stripped). An image already under `--kb` keeps
+its own format unless you passed `--img-format` explicitly.
+- **Metadata.** Stripped during the encode (`-strip`, `-map_metadata -1`) and
+swept again with `exiftool -all=` when exiftool is installed.
+- **Originals** are never modified or deleted.
+- Outputs are flat in one folder even when the input has subfolders, and a
+re-run never consumes its own previous output.
 
 ### Examples
 
@@ -98,7 +137,7 @@ arc vid compress movie.mkv 70                   # quality 0-100
 arc seal dir ~/project                          # source removed after seal
 arc seal dir ~/project --keep                   # keep the original
 arc keys list
-arc unseal --to ~/restored
+arc unseal --to ~/restored --keep        # decrypt, keep blobs + keys
 ```
 
 ## Layout
@@ -106,6 +145,7 @@ arc unseal --to ~/restored
 ```
 arc/            entry point: arg parsing, dispatch, doctor
 arc-lib/img.sh  compression + format stepping
+arc-lib/shrink.sh one-pass shrink + strip + random rename (images and video)
 arc-lib/strip.sh metadata stripping
 arc-lib/vid.sh  video re-encoding
 arc-lib/seal.sh sealing, key management, unseal
@@ -123,6 +163,7 @@ Defaults are rooted at `$WS` (`~/Workspace`, override with `ARC_WORKSPACE`):
 |---|---|
 | `$WS/image_compressor/compressed_<ts>/` | compressed images (`OUT_DIR` overrides) |
 | `$WS/cleaned/` | metadata-stripped copies |
+| `$WS/cleaned/.arc-manifest-*.tsv` | random-name -> original path map from `arc shrink` |
 | `$WS/archives/` | encrypted folder archives (`.zip.gpg`) |
 | `$WS/encrypted/` | encrypted individual files (`.gpg`) |
 | `$WS/decrypted/` | unsealed output |
@@ -133,6 +174,17 @@ Defaults are rooted at `$WS` (`~/Workspace`, override with `ARC_WORKSPACE`):
 **Sealing safety.** A source is deleted only after the archive is proven
 readable (`unzip -t`) and the encrypted blob is non-empty. Any failure leaves
 both original and plaintext archive in place.
+
+**Unsealing is destructive by default.** A blob is removed once it decrypts,
+and a key is retired once nothing it sealed is left on disk. `--keep` leaves
+both in place. With no folder argument, `arc unseal` scans both
+`$WS/encrypted` and `$WS/archives`.
+
+**Passphrase handling.** The generated key is read by gpg from the key file
+(`--passphrase-file`), never passed on the command line, so it does not show
+up in `ps`. The key itself is plain text in `$WS/keys` (mode 700 dir, 600
+file): sealing protects files you hand out, not against someone who can read
+this account's filesystem.
 
 **Key pairing.** Each key gets a `.meta` sidecar recording `target=`, `kind=`,
 `created=` and a `blob=` line per sealed artefact. `unseal` resolves the key

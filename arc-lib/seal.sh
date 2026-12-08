@@ -11,18 +11,29 @@ arc seal dir   <folder> [--keep]
   The source folder is deleted only after a verified seal, unless --keep.
 
 arc seal files <path> [--keep]
-  Encrypt every matching file into $WS/encrypted, individually.
-  Sources are removed after success unless --keep.
+  Encrypt every file directly inside <path> (not recursive) into
+  $WS/encrypted, individually. Sources are removed after success unless
+  --keep.
 
-arc unseal [folder] [--key <file>] [--to <dir>]
-  Decrypt sealed files. With no folder, decrypts for the newest key.
-  --key forces a specific key. --to sets the output dir.
+arc unseal [folder] [--key <file>] [--to <dir>] [--keep]
+  Decrypt sealed blobs. With no folder given, both $WS/encrypted and
+  $WS/archives are scanned. --key forces a specific key. --to sets the
+  output dir.
+
+  Each decrypted blob is DELETED after a successful decrypt, and its key
+  is retired once nothing it sealed is left on disk. Pass --keep to leave
+  both the blob and the key in place.
 
 arc keys [list | rm <file>]
-  List key files with what they seal, or delete a key.
+  List key files with what they seal, or delete a key (basename or path).
 
 Every sealed artefact gets a key at $WS/keys/ plus a .meta sidecar
-recording its target. Keys are created with umask 077.
+recording its target. Keys are created with umask 077, and the passphrase
+is read from that key file (never from argv).
+
+Note: the key sits in plain text beside the blobs in $WS/keys, so sealing
+protects files you hand out, not a threat model where someone can read
+this account's filesystem.
 EOF
 }
 
@@ -81,11 +92,11 @@ seal_dir() {
     unzip -tq "$archive" >/dev/null 2>&1 || die "archive corrupt, aborting: $archive"
 
     keyfile="$(_seal_newkey archive)"
-    local key out
-    key="$(tr -d '\n\r' < "$keyfile")"
+    local out
     out="${archive}.gpg"
 
-    if ! gpg --batch --yes --passphrase "$key" -c --cipher-algo AES256 -o "$out" "$archive" 2>/dev/null; then
+    if ! gpg --batch --yes --pinentry-mode loopback --passphrase-file "$keyfile" \
+            -c --cipher-algo AES256 -o "$out" "$archive" 2>/dev/null; then
         rm -f "$out"
         die "gpg failed; archive kept at $archive"
     fi
@@ -127,15 +138,15 @@ seal_files() {
     fi
     (( ${#files[@]} )) || die "no files found in: $src"
 
-    local keyfile key
+    local keyfile
     keyfile="$(_seal_newkey encrypt)"
-    key="$(tr -d '\n\r' < "$keyfile")"
 
     local f out n=0 fail=0
     local -a blobs=()
     for f in "${files[@]}"; do
         out="$WS_ENCRYPTED/$(basename "$f").gpg"
-        if gpg --batch --yes --passphrase "$key" -c --cipher-algo AES256 -o "$out" "$f" 2>/dev/null; then
+        if gpg --batch --yes --pinentry-mode loopback --passphrase-file "$keyfile" \
+                -c --cipher-algo AES256 -o "$out" "$f" 2>/dev/null; then
             if [[ -s "$out" ]]; then
                 n=$(( n + 1 ))
                 blobs+=("$out")
@@ -182,41 +193,68 @@ _unseal_pickkey() {
             [[ -r "$k" ]] && { printf '%s\n' "$k"; return 0; }
         fi
     done < <(find "$WS_KEYS" -maxdepth 1 -name '*.meta' -type f 2>/dev/null)
+    # 3) blob moved out of its recorded path: match on basename, but only if
+    #    exactly one key claims that name (otherwise it is ambiguous).
+    local base hit="" hits=0
+    base="$(basename "$target")"
+    while IFS= read -r m; do
+        [[ -e "$m" ]] || continue
+        if grep -qF "/$base" "$m" 2>/dev/null; then
+            hit="${m%.meta}.txt"; hits=$(( hits + 1 ))
+        fi
+    done < <(find "$WS_KEYS" -maxdepth 1 -name '*.meta' -type f 2>/dev/null)
+    if (( hits == 1 )) && [[ -r "$hit" ]]; then
+        printf '%s\n' "$hit"; return 0
+    fi
     return 1
 }
 
 unseal() {
-    local folder="" explicit_key="" to=""
+    local folder="" explicit_key="" to="" keep=0
     while (( $# )); do
         case "$1" in
             --key) explicit_key="${2:-}"; shift 2 ;;
             --to)  to="${2:-}"; shift 2 ;;
+            --keep) keep=1; shift ;;
             -h|--help) seal_usage; return 0 ;;
             *) folder="$1"; shift ;;
         esac
     done
 
-    folder="${folder:-$WS_ENCRYPTED}"
-    [[ "$folder" == "~/"* ]] && folder="$HOME/${folder#~/}"
     to="${to:-$WS_DECRYPTED}"
-    [[ -d "$folder" ]] || die "folder not found: $folder"
+    [[ "$to" == "~/"* ]] && to="$HOME/${to#~/}"
     need gpg
 
-    local -a blobs=()
-    mapfile -t blobs < <(find "$folder" -name '*.gpg' -type f 2>/dev/null)
-    (( ${#blobs[@]} )) || { say "no .gpg files in $folder"; return 0; }
+    # No folder given: look at both places sealing writes to, so `arc unseal`
+    # finds folder archives as well as single files.
+    local -a dirs=()
+    if [[ -n "$folder" ]]; then
+        [[ "$folder" == "~/"* ]] && folder="$HOME/${folder#~/}"
+        [[ -d "$folder" ]] || die "folder not found: $folder"
+        dirs=("$folder")
+    else
+        local d
+        for d in "$WS_ENCRYPTED" "$WS_ARCHIVES"; do
+            [[ -d "$d" ]] && dirs+=("$d")
+        done
+        (( ${#dirs[@]} )) || die "nothing sealed yet (no $WS_ENCRYPTED or $WS_ARCHIVES)"
+    fi
 
-    say "arc: decrypting ${#blobs[@]} blob(s) from $folder -> $to"
+    local -a blobs=()
+    mapfile -t blobs < <(find "${dirs[@]}" -name '*.gpg' -type f 2>/dev/null | sort)
+    (( ${#blobs[@]} )) || { say "no .gpg files in ${dirs[*]}"; return 0; }
+
+    say "arc: decrypting ${#blobs[@]} blob(s) from ${dirs[*]} -> $to"
     mkdir -p "$to" || die "cannot create $to"
 
     local b out keyfile key n=0 fail=0
     local -a used_keys=() failed_keys=()
     for b in "${blobs[@]}"; do
-        # Resolve the key for THIS blob; fall back to newest only at the end.
+        # Resolve the key for THIS blob; fall back to the containing dir.
         if [[ -n "$explicit_key" ]]; then
             keyfile="$explicit_key"
         elif ! keyfile="$(_unseal_pickkey "" "$b")"; then
-            keyfile="$(_unseal_pickkey "" "$folder")" || {
+            keyfile="$(_unseal_pickkey "" "$(dirname "$b")")" || {
                 warn "no key found for $b"
                 fail=$(( fail + 1 )); continue
             }
@@ -224,8 +262,9 @@ unseal() {
         key="$(tr -d '\n\r' < "$keyfile")"
         out="$to/$(basename "${b%.gpg}")"
 
-        if gpg --batch --yes --passphrase "$key" -d -o "$out" "$b" 2>/dev/null; then
-            rm -f -- "$b"
+        if gpg --batch --yes --pinentry-mode loopback --passphrase-file "$keyfile" \
+                -d -o "$out" "$b" 2>/dev/null; then
+            (( keep )) || rm -f -- "$b"
             n=$(( n + 1 ))
             used_keys+=("$keyfile")
             say "  unsealed: $(basename "$out")  [$(basename "$keyfile")]"
@@ -239,11 +278,23 @@ unseal() {
 
     say "arc: unsealed $n, failed $fail"
 
-    if (( fail == 0 && n > 0 )); then
-        # Retire only keys that actually unlocked something and have no
-        # blobs left on disk.
-        local k
+    if (( keep )); then
+        say "arc: --keep, blobs and keys left in place"
+    elif (( fail == 0 && n > 0 )); then
+        # Retire only keys that actually unlocked something and no longer
+        # have any blob of theirs left on disk.
+        local k b2 still
         for k in $(printf '%s\n' "${used_keys[@]}" | sort -u); do
+            still=0
+            if [[ -r "${k%.txt}.meta" ]]; then
+                while IFS= read -r b2; do
+                    [[ -f "$b2" ]] && { still=1; break; }
+                done < <(grep '^blob=' "${k%.txt}.meta" 2>/dev/null | cut -d= -f2-)
+            fi
+            if (( still )); then
+                say "arc: key kept ($(basename "$k")): it still seals blobs on disk"
+                continue
+            fi
             rm -f -- "$k" "${k%.txt}.meta"
             say "arc: key removed: $(basename "$k")"
         done
@@ -272,12 +323,19 @@ keys() {
             done
             ;;
         rm)
-            local f="${2:-}"
-            [[ -n "$f" ]] || die "usage: arc keys rm <file>"
-            [[ -f "$WS_KEYS/$f" ]] || f="$2"
-            [[ -f "$f" ]] || die "no such key: ${2:-}"
+            local arg="${2:-}" f
+            [[ -n "$arg" ]] || die "usage: arc keys rm <file>"
+            [[ "$arg" == "~/"* ]] && arg="$HOME/${arg#~/}"
+            # Accept either a bare key name from $WS_KEYS or a full path.
+            if [[ -f "$WS_KEYS/$arg" ]]; then
+                f="$WS_KEYS/$arg"
+            elif [[ -f "$arg" ]]; then
+                f="$arg"
+            else
+                die "no such key: ${2:-}"
+            fi
             rm -f -- "$f" "${f%.txt}.meta"
-            say "arc: removed key $f"
+            say "arc: removed key $(basename "$f")"
             ;;
         *) die "unknown keys action: $action (list|rm)" ;;
     esac

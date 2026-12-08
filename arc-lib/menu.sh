@@ -82,7 +82,7 @@ menu_main() {
         _menu_banner "encrypt · decrypt · convert"
         printf '%b\n' "  ${CYAN}1)${NC} encrypt   ${DIM}seal a folder or files with a password${NC}"
         printf '%b\n' "  ${CYAN}2)${NC} decrypt   ${DIM}unseal what you encrypted${NC}"
-        printf '%b\n' "  ${CYAN}3)${NC} convert   ${DIM}shrink, reformat, strip, zip, video${NC}"
+        printf '%b\n' "  ${CYAN}3)${NC} convert   ${DIM}shrink, rename, strip, zip, video${NC}"
         printf '%b\n' "  ${CYAN}4)${NC} keys      ${DIM}list or remove encryption keys${NC}"
         printf '%b\n' "  ${CYAN}5)${NC} doctor    ${DIM}check external tools${NC}"
         printf '%b\n' "  ${CYAN}6)${NC} exit"
@@ -206,7 +206,8 @@ menu_convert() {
         printf '%b\n' "  ${CYAN}4)${NC} rename + strip      ${DIM}strip metadata and give fake names${NC}"
         printf '%b\n' "  ${CYAN}5)${NC} zip a folder        ${DIM}plain .zip, no encryption${NC}"
         printf '%b\n' "  ${CYAN}6)${NC} shrink video        ${DIM}re-encode smaller with ffmpeg${NC}"
-        printf '%b\n' "  ${CYAN}7)${NC} back"
+        printf '%b\n' "  ${CYAN}7)${NC} shrink + rename  ${DIM}one pass: resize, strip, random name, one folder${NC}"
+        printf '%b\n' "  ${CYAN}8)${NC} back"
         printf '\n'
         read -r -p "Select option: " choice
         case "$choice" in
@@ -216,7 +217,8 @@ menu_convert() {
             4) menu_convert_rename ;;
             5) menu_convert_zip ;;
             6) menu_convert_video ;;
-            7|b|B) return ;;
+            7) menu_shrink ;;
+            8|b|B) return ;;
             "") ;;
             *) _menu_err "invalid choice: $choice"; _menu_pause ;;
         esac
@@ -322,6 +324,39 @@ menu_convert_video() {
 
     printf '\n'
     vid_compress "$path" "$quality"
+    _menu_pause
+}
+
+# ---- shrink + rename (one pass) ---------------------------------------
+menu_shrink() {
+    . "$ARC_LIB_DIR/shrink.sh"
+    _menu_banner "shrink + rename — images and videos in one folder"
+
+    local path
+    path="$(_menu_ask_path "Folder or file with images/videos:" "$HOME/Pictures")"
+    [[ -e "$path" ]] || { _menu_err "does not exist: $path"; _menu_pause; return; }
+
+    local kb quality fmt out
+    kb="$(_menu_ask_path "Image target size (KB):" "200")"
+
+    local choice
+    if ! _menu_ask_choice "Video size (quality):" \
+            "Light    - high quality" \
+            "Balanced - default" \
+            "Small    - lower quality"; then
+        _menu_err "invalid choice"; _menu_pause; return
+    fi
+    case "$REPLY_CHOICE" in 1) quality=88 ;; 2) quality=75 ;; 3) quality=55 ;; esac
+
+    if ! _menu_ask_choice "Image format:" "jpg (smallest, no transparency)" "webp" "png (keep transparency)"; then
+        _menu_err "invalid choice"; _menu_pause; return
+    fi
+    case "$REPLY_CHOICE" in 1) fmt=jpg ;; 2) fmt=webp ;; 3) fmt=png ;; esac
+
+    out="$(_menu_ask_path "Put everything in which folder?" "$WS_CLEANED")"
+
+    printf '\n'
+    shrink_run "$path" --kb "$kb" --quality "$quality" --img-format "$fmt" --out "$out"
     _menu_pause
 }
 

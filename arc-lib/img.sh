@@ -102,7 +102,7 @@ img_compress() {
 
     local src
     for src in "${files[@]}"; do
-        local base out src_bytes=true
+        local base out
         base="$(basename "${src%.*}")"
         for f in "${formats[@]}"; do
             out="$out_dir/${base}.${f}"

@@ -14,10 +14,8 @@ SRC         := $(CURDIR)
 TARGET      := $(BINDIR)/arc
 LIBS        := $(wildcard arc-lib/*.sh)
 
-# External tools arc shells out to. Encoded here so `make check` and the
-# README stay in sync.
-REQUIRED    := magick ffmpeg ffprobe gpg zip unzip
-OPTIONAL    := pngquant exiftool
+# External tools arc shells out to. This list lives in arc's doctor() only;
+# `make check` delegates to it so the two cannot drift apart.
 
 .PHONY: all install uninstall reinstall check test help
 
@@ -49,20 +47,7 @@ uninstall:
 reinstall: uninstall install
 
 check:
-	@missing=""; \
-	for t in $(REQUIRED); do \
-		if command -v "$$t" >/dev/null 2>&1; then printf '  ok       %s\n' "$$t"; \
-		else printf '  MISSING  %s\n' "$$t"; missing="$$missing $$t"; fi; \
-	done; \
-	for t in $(OPTIONAL); do \
-		if command -v "$$t" >/dev/null 2>&1; then printf '  ok       %s (optional)\n' "$$t"; \
-		else printf '  absent   %s (optional)\n' "$$t"; fi; \
-	done; \
-	if [ -n "$$missing" ]; then \
-		echo; echo "Required tools missing. On Fedora:"; \
-		echo "  sudo dnf install $$(printf '%s' "$$missing" | tr ' ' '\n' | grep -v '^$$' | sed 's/^ffprobe$$/ffmpeg/;s/^magick$$/ImageMagick/' | sort -u | tr '\n' ' ')"; \
-		exit 1; \
-	else echo; echo "all required tools present"; fi
+	@./arc doctor
 
 test:
 	@set -e; \
@@ -74,6 +59,7 @@ test:
 	./arc img --help >/dev/null && echo "  ok  arc img --help"; \
 	./arc vid --help >/dev/null && echo "  ok  arc vid --help"; \
 	./arc seal --help >/dev/null && echo "  ok  arc seal --help"; \
+	./arc shrink --help >/dev/null && echo "  ok  arc shrink --help"; \
 	./arc unseal --help >/dev/null && echo "  ok  arc unseal --help"; \
 	if ./arc nosuchgroup >/dev/null 2>&1; then echo "  FAIL bad group exit 0"; exit 1; \
 	else echo "  ok  bad group rejected"; fi; \

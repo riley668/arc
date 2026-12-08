@@ -54,6 +54,10 @@ arc — Workspace toolbox
 Usage: arc <group> <command> [args...]
 
 Image
+  arc shrink       <path> [--kb N] [--img-format f] [--out DIR]
+                                                     shrink + strip + random-rename
+                                                     every image and video into ONE
+                                                     folder (the one-stop command)
   arc img compress <path> [target_kb] [formats...]   shrink images to a size
   arc img strip    <path> [outdir]                   strip metadata
 
@@ -82,7 +86,7 @@ EOF
 
 # Report which external tools arc shells out to, and how to install them.
 doctor() {
-    local -a req=(magick ffmpeg ffprobe gpg zip unzip)
+    local -a req=(magick ffmpeg ffprobe gpg zip unzip openssl)
     local -a opt=(pngquant exiftool)
     local missing=() t
     say "arc doctor — external tools"
@@ -144,6 +148,9 @@ main() {
 
     shift || true
     case "$group" in
+        shrink)
+            . "$ARC_LIB_DIR/shrink.sh"; shrink_run "$@"
+            ;;
         img)
             cmd="${1:-}"; shift || true
             case "$cmd" in
