@@ -229,7 +229,7 @@ menu_convert_shrink() {
     . "$ARC_LIB_DIR/img.sh"
     _menu_banner "convert — shrink images"
     local path
-    path="$(_menu_ask_path "Image file or folder:" "$HOME/Pictures/wallpapers")"
+    path="$(_menu_ask_path "Image file or folder:" "$HOME/Workspace/wallpapers")"
     [[ -e "$path" ]] || { _menu_err "does not exist: $path"; _menu_pause; return; }
 
     local kb
